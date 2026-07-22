@@ -19,6 +19,7 @@ from aidr_scraper.fetch import fetch_events
 from aidr_scraper.normalize import asdict_events, normalize_events
 from aidr_scraper.storage import get_engine, init_db, upsert_events
 from aidr_scraper.transform import category_counts, refresh_materialized_views
+from aidr_scraper.visualize import generate_charts
 
 load_dotenv()
 
@@ -94,6 +95,21 @@ def sample_csv(
         typer.echo(f'Wrote {len(df)} rows to {out_path}')
     else:
         typer.echo(df.to_csv(index=False).rstrip())
+
+@app.command()
+def charts(
+    database_url: Optional[str] = typer.Option(None, '--database-url', help='SQLAlchemy database URL'),
+    output_dir: str = typer.Option('charts', '--output-dir', '-o', help='Directory for PNG output'),
+):
+    """Render chart images (PNG) from the stored events."""
+    engine = get_engine(database_url)
+    paths = generate_charts(engine, Path(output_dir))
+    if not paths:
+        typer.echo('No data yet. Run scrape first.')
+        raise typer.Exit(code=1)
+    typer.echo(f'Wrote {len(paths)} charts to {output_dir}/')
+    for path in paths:
+        typer.echo(f'  {path}')
 
 @app.command('refresh-views')
 def refresh_views(database_url: Optional[str] = typer.Option(None, '--database-url', help='SQLAlchemy database URL')):

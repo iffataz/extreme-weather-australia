@@ -6,7 +6,6 @@ import time
 from typing import Any, Dict, List, Tuple
 
 import requests
-from bs4 import BeautifulSoup
 from requests import RequestException
 
 logger = logging.getLogger(__name__)

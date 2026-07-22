@@ -16,16 +16,16 @@ def _dialect(engine: Engine) -> str:
 
 
 def _monthly_events_sql(dialect: str) -> str:
-    # if dialect == 'sqlite':
-    #     return (
-    #         "SELECT strftime('%Y-%m', start_date) AS year_month, "
-    #         "COALESCE(region, 'Unspecified') AS region, "
-    #         "COUNT(*) AS events "
-    #         "FROM aidr_disaster_events "
-    #         "WHERE start_date >= date('now', '-12 months') "
-    #         "GROUP BY year_month, region "
-    #         "ORDER BY year_month, region"
-    #     )
+    if dialect == 'sqlite':
+        return (
+            "SELECT strftime('%Y-%m', start_date) AS year_month, "
+            "COALESCE(region, 'Unspecified') AS region, "
+            "COUNT(*) AS events "
+            "FROM aidr_disaster_events "
+            "WHERE start_date >= date('now', '-12 months') "
+            "GROUP BY year_month, region "
+            "ORDER BY year_month, region"
+        )
     return (
         "SELECT to_char(start_date, 'YYYY-MM') AS year_month, "
         "COALESCE(region, 'Unspecified') AS region, "

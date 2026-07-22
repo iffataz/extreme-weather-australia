@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import Iterable, List, Optional
 
 from sqlalchemy import (
@@ -15,12 +16,18 @@ from sqlalchemy import (
     Table,
     Text,
     create_engine,
+    make_url,
     text,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
+
+# Local SQLite file used when no DATABASE_URL is configured. This lets anyone
+# clone the repo and run the full pipeline without provisioning Postgres.
+DEFAULT_DATABASE_URL = 'sqlite:///data/aidr.db'
 
 metadata = MetaData()
 
@@ -48,9 +55,11 @@ events = Table(
 )
 
 def get_engine(database_url: Optional[str] = None) -> Engine:
-    db_url = database_url or os.getenv('DATABASE_URL')
-    if not db_url:
-        raise RuntimeError('DATABASE_URL is required for Postgres connections')
+    db_url = database_url or os.getenv('DATABASE_URL') or DEFAULT_DATABASE_URL
+    url = make_url(db_url)
+    # For a file-backed SQLite DB, make sure the parent directory exists first.
+    if url.drivername.startswith('sqlite') and url.database and url.database != ':memory:':
+        Path(url.database).parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(db_url, future=True)
     return engine
 
@@ -80,39 +89,36 @@ def upsert_events(records: Iterable, engine: Optional[Engine] = None) -> int:
     dialect = eng.dialect.name
     logger.info('Upserting %d events into %s', len(payload), eng.url)
 
-    if dialect != 'postgresql':
+    # Columns refreshed when a row with the same resource_id already exists.
+    updatable_columns = [
+        'title', 'category', 'region', 'location', 'latitude', 'longitude',
+        'start_date', 'end_date', 'url', 'summary', 'deaths', 'injuries',
+        'insurance_cost', 'homes_destroyed', 'businesses_destroyed', 'last_updated',
+    ]
+
+    if dialect == 'postgresql':
+        insert_stmt = pg_insert(events)
+    elif dialect == 'sqlite':
+        insert_stmt = sqlite_insert(events)
+    else:
         raise RuntimeError(f'Unsupported dialect for this project: {dialect}')
 
-    stmt = pg_insert(events).values(payload)
+    stmt = insert_stmt.values(payload)
     stmt = stmt.on_conflict_do_update(
         index_elements=[events.c.resource_id],
-        set_={
-            'title': stmt.excluded.title,
-            'category': stmt.excluded.category,
-            'region': stmt.excluded.region,
-            'location': stmt.excluded.location,
-            'latitude': stmt.excluded.latitude,
-            'longitude': stmt.excluded.longitude,
-            'start_date': stmt.excluded.start_date,
-            'end_date': stmt.excluded.end_date,
-            'url': stmt.excluded.url,
-            'summary': stmt.excluded.summary,
-            'deaths': stmt.excluded.deaths,
-            'injuries': stmt.excluded.injuries,
-            'insurance_cost': stmt.excluded.insurance_cost,
-            'homes_destroyed': stmt.excluded.homes_destroyed,
-            'businesses_destroyed': stmt.excluded.businesses_destroyed,
-            'last_updated': stmt.excluded.last_updated,
-        },
+        set_={col: getattr(stmt.excluded, col) for col in updatable_columns},
     )
 
     with eng.begin() as conn:
         result = conn.execute(stmt)
         affected = result.rowcount or 0
-        conn.execute(
-            text(
-                "DELETE FROM aidr_disaster_events a USING aidr_disaster_events b "
-                "WHERE a.ctid < b.ctid AND a.resource_id = b.resource_id"
+        if dialect == 'postgresql':
+            # Belt-and-suspenders dedup on Postgres (the resource_id UNIQUE
+            # constraint already prevents duplicates; SQLite relies on it alone).
+            conn.execute(
+                text(
+                    "DELETE FROM aidr_disaster_events a USING aidr_disaster_events b "
+                    "WHERE a.ctid < b.ctid AND a.resource_id = b.resource_id"
+                )
             )
-        )
     return affected
